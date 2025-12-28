@@ -1,7 +1,8 @@
 // Rotary Encoder Inputs
 #define EncA 2
-#define EncB 3
-#define SW 5
+#define SW 7
+#define EncB 6
+
 
 volatile int counter = 0;
 int currentStateEncA;
@@ -29,6 +30,10 @@ void loop() {
   long c = counter;
   interrupts();
   
+  if (digitalRead(SW) == LOW) {
+    
+  }
+
   Serial.println(c);
   delay(10);
 }
@@ -54,4 +59,10 @@ void encoderISR() {
   }
 
   lastA = A;
+  
+  /*
+  Serial.print("Trigger and B: ");
+  Serial.print( digitalRead(EncB) );
+  Serial.println(" Counter =" + counter);
+  */
 }
