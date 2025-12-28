@@ -1,4 +1,9 @@
+//Libraries
+#include <MD_Parola.h>
+#include <MD_MAX72xx.h>
+#include <SPI.h>
 
+//Define Pinout
 #define restEncoderAPin 2
 #define restEncoderBPin 7
 #define restEncoderSWPin 6
@@ -12,11 +17,15 @@
 #define BuzzerPin 9
 
 #define DisplayCSPin 10
-#define DisplayDIN 11
-#define DisplayCS 13
+#define DisplayDINPin 11
+#define DisplayCLKPin 13
 
 #define BatteryVoltage A0
 
+//MAX7219 LED Dot Matrix Display stuff
+#define DISPLAY_TYPE MD_MAX72XX::FC16_HW
+#define MAX_DISPLAYS 4
+MD_Parola myDisplay = MD_Parola(DISPLAY_TYPE, DisplayCSPin, MAX_DISPLAYS);
 
 void setup() {
   //Setup Rest Encoder
@@ -31,7 +40,10 @@ void setup() {
   pinMode(workEncoderPinSW,   INPUT_PULLUP); //Unused
   attachInterrupt(digitalPinToInterrupt(workEncoderPinA), encoderWorkISR, CHANGE);
 
-
+  //Setup Display
+  myDisplay.begin();
+  myDisplay.setIntensity(0); //Intensity 0 (low) to 15 (bright), can make config?
+  myDisplay.displayClear();
 }
 
 void loop() {
