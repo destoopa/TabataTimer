@@ -38,22 +38,41 @@ enum class State : uint8_t {
   INITIAL,
   PREPARE,
   WORK,
+  PAUSE,
   REST
 };
 
+const char* toString(State s) { //Purely for debugging
+  switch (s) {
+    case State::INITIAL: return "INITIAL";
+    case State::PREPARE: return "PREPARE";
+    case State::WORK:    return "WORK";
+    case State::PAUSE:   return "PAUSE";
+    case State::REST:    return "REST";
+    default:             return "UNKNOWN";
+  }
+}
+
+//---------------------//
+//Variable declarations//
+//---------------------//
+//FSM
 State currentState;
-State nextState;
 State previousState;
+State nextState;
 
+unsigned long stateEntryTime = 0;
 
-//Variable declarations
-unsigned long stopMillis = 0;
-long millisLeft = 0;
-long maxPrepareSeconds = 10;
-long maxWorkSeconds = 30;
-long maxRestSeconds = 15;
-long reps = 10;
-long currentRep = 0;
+//configurable parameters
+int sets = 10;
+
+int globalWorkTime = 5;
+int globalRestTime = 3;
+
+int currentWorkTime = 5;
+int currentRestTime = 2;
+int currentSet = 0;
+
 
 //Button Reading and debouncing
 enum ButtonID {
@@ -68,8 +87,15 @@ bool buttonState[NUM_BUTTONS];
 bool buttonLastReading[NUM_BUTTONS];
 unsigned long buttonLastDebounceTime[NUM_BUTTONS];
 
+bool buttonPressDetected[NUM_BUTTONS];
+bool buttonLongPressDetected[NUM_BUTTONS];
+
 const unsigned long buttonDebounceDelay = 50; // ms
 
+
+//-------//
+//Setup()//
+//-------//
 void setup() {
   Serial.begin(9600);
   Serial.println("Start code TabataTimer");
@@ -97,69 +123,145 @@ void setup() {
   //Setup/init Buttons (encoders and playbutton)
   for (byte i = 0; i < NUM_BUTTONS; i++) {
     pinMode(buttonPin[i], INPUT_PULLUP);
+
     buttonState[i] = HIGH;
-    buttonLastReading [i] = HIGH;
+    buttonLastReading[i] = HIGH;
     buttonLastDebounceTime[i] = 0;
+
+    buttonPressDetected[i] = false;
+    buttonLongPressDetected[i] = false;
   }
 
   //Setup FSM
   currentState = State::INITIAL;
+  previousState = State::INITIAL;
+  nextState = State::INITIAL;
 }
 
+//------//
+//loop()//
+//------//
 void loop() {
-  //readButtonInputs();
-  //mainFSM();
+  readButtonInputs(); //poll buttons and set flags if presses detected
+  mainFSM();  //main control logic of tabatatimer
   
   // displayStateAndValue(10);
   // delay(1000);
   // displayStateAndValue(15);
 
   //TESTING
-  displayString("Ready");
-  delay(3000);
-  displayString("Test");
-  delay(3000);
-  displayString("A1");
-  delay(3000);
-  displayString("lllll");
-  delay(3000);
-  displayString("A really long string that might break something");
-  delay(3000);
+  // displayString("Ready");
+  // delay(3000);
+  // displayString("Test");
+  // delay(3000);
+  // displayString("A1");
+  // delay(3000);
+  // displayString("lllll");
+  // delay(3000);
+  // displayString("A really long string that might break something");
+  // delay(3000);
 }
 
 //Main logic
+unsigned long elapsedTime; //used for calculations
+int remainingTime; //Displayed Time
+
+unsigned long pausedAtMillis = 0; //Start pause millis
+unsigned long totalPausedMillis = 0; //Added to the shown timer for correct timing after pause
+
 void mainFSM() {
-  previousState = currentState;
-  currentState = nextState;
+  unsigned long now = millis(); //use consistent timing for entire loop
+  bool entered = false;
+
+  if (nextState != currentState) {
+    previousState = currentState;
+    currentState = nextState;
+    stateEntryTime = now;
+    entered = true;
+  }
+
+  nextState = currentState; // default
+  
 
   switch (currentState) {
-    case State::INITIAL:
-      //Do main logic
-      //Set next state
+    case State::INITIAL: //Do some more setup? is the base reset state
       nextState = State::PREPARE;
       break;
+
 
     case State::PREPARE:
-      if (previousState != currentState) { //Do once when entering state
-        displayStateAndValue(10);
+      if (entered) { //Do once when entering state
+        displayString("Ready!");
       }
       
-      nextState = State::PREPARE;
+      if (buttonPressDetected[PLAY_BUTTON]) {
+        buttonPressDetected[PLAY_BUTTON] = false; //Reset flag
+        nextState = State::WORK;
+      }
       break;
   
-    case State::WORK:
 
-      nextState = State::WORK;
+    case State::WORK:
+      if (entered && previousState != State::PAUSE) { //Do once when entering state ("should" actually be own state)
+        currentWorkTime = globalWorkTime; //Set work time from main prepare
+        totalPausedMillis = 0;
+      }
+
+      elapsedTime = (now - stateEntryTime - totalPausedMillis) / 1000;
+      remainingTime = currentWorkTime - elapsedTime;
+
+      displayTextAndValue("WRK", remainingTime);
+
+      if (buttonPressDetected[PLAY_BUTTON]) {
+        buttonPressDetected[PLAY_BUTTON] = false; //Reset flag
+        nextState = State::PAUSE;
+      } 
+      else if (remainingTime <= 0) { //Next state transition
+        Serial.println("GO REST");
+        nextState = State::REST;
+      } 
       break;
 
-    case State::REST:
 
-      nextState = State::REST;
+    case State::REST:
+      if (entered && previousState != State::PAUSE) { //Do once when entering state ("should" actually be own state)
+        currentRestTime = globalRestTime; //Set work time from main prepare
+      totalPausedMillis = 0;
+      }
+
+      elapsedTime = (now - stateEntryTime - totalPausedMillis) / 1000;
+      remainingTime = currentRestTime - elapsedTime;
+
+      displayTextAndValue("RST", remainingTime);
+
+      if (buttonPressDetected[PLAY_BUTTON]) {
+        buttonPressDetected[PLAY_BUTTON] = false; //Reset flag
+        nextState = State::PAUSE;
+      } 
+      else if (remainingTime <= 0) { //Next state transition
+        Serial.println("GO WORK");
+        nextState = State::WORK;
+      } 
+      break;
+
+
+    case State::PAUSE:
+      //DO NOTHIN
+      displayString("Paused");// make it blink current text?
+
+      if (buttonPressDetected[PLAY_BUTTON]) {
+        buttonPressDetected[PLAY_BUTTON] = false; //Reset flag
+        totalPausedMillis += now - stateEntryTime; //time it was paused
+        nextState = previousState; // Wonky solution... I can try tho
+      } 
       break;
 
     default:
+      Serial.println("Default state in FSM Reached, error");
+      nextState = State::INITIAL;
       break;
   }
+  
 }
 
 //Read and handle buttonpresses (and debounce)
@@ -176,7 +278,8 @@ void readButtonInputs() {
         buttonState[i] = buttonReading;
 
         if (buttonState[i] == LOW) {
-          onButtonPressed(i);
+          buttonPressDetected[i] = true; //TODO long button press detection. only set flag on release or timeout?
+          //onButtonPressed(i);
         }
       }
     }
@@ -185,6 +288,7 @@ void readButtonInputs() {
   }
 }
 
+/* OLD, trying flags now
 void onButtonPressed(byte buttonIndex) {
   switch (buttonIndex) {
     case REST_ENCODER_BUTTON:
@@ -204,7 +308,7 @@ void onButtonPressed(byte buttonIndex) {
 
     default: Serial.println("Undefined button pressed?");
   }
-}
+}*/
 
 //Display functions
 void displayString(String textToDisplay) {
@@ -225,24 +329,9 @@ void displayString(String textToDisplay) {
   myDisplay.displayAnimate(); // Call update of display
 }
 
-void displayStateAndValue(int valueToDisplay) {
-  switch (currentState) {
-    case State::PREPARE:
-      sprintf(leftZoneBuffer, "PRP");
-      break;
-    
-    case State::WORK:
-      sprintf(leftZoneBuffer, "WRK");
-      break;
-      
-    case State::REST:
-      sprintf(leftZoneBuffer, "RST");
-      break;
-    
-    default:
-    sprintf(leftZoneBuffer, "?");
-      break;
-  }
+void displayTextAndValue(String textToDisplay, int valueToDisplay) {
+  //String longer then 3 handeling?
+  textToDisplay.toCharArray(leftZoneBuffer, sizeof(leftZoneBuffer));
   sprintf(rightZoneBuffer, "%d", valueToDisplay);
   myDisplay.displayZoneText(LEFT_ZONE, leftZoneBuffer, PA_LEFT, 0, 0, PA_NO_EFFECT, PA_NO_EFFECT);
   myDisplay.displayZoneText(RIGHT_ZONE, rightZoneBuffer, PA_RIGHT, 0, 0, PA_NO_EFFECT, PA_NO_EFFECT);
