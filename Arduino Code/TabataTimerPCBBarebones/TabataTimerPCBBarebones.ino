@@ -38,18 +38,23 @@ enum class State : uint8_t {
   INITIAL,
   PREPARE,
   WORK,
-  PAUSED,
+  WORK_PAUZED,
+  WORK_SETUP,
   REST,
-  HALTED
+  REST_PAUZED,
+  REST_SETUP
 };
 
 const char* toString(State s) { //Purely for debugging
   switch (s) {
+    case State::INITIAL: return "INITIAL";
     case State::PREPARE: return "PREPARE";
     case State::WORK:    return "WORK";
-    case State::PAUSED:  return "PAUSED";
+    case State::WORK_PAUZED:  return "WORK_PAUZED";
     case State::REST:    return "REST";
-    case State::HALTED:  return "HALTED";
+    case State::REST_PAUZED:  return "REST_PAUZED";
+    case State::WORK_SETUP:  return "WORK_SETUP";
+    case State::REST_SETUP:  return "REST_SETUP";
     default:             return "UNKNOWN";
   }
 }
@@ -58,9 +63,11 @@ const char* toShortString(State s) { //For printing
   switch (s) {
     case State::PREPARE: return "prp";
     case State::WORK:    return "wrk";
-    case State::PAUSED:  return "pau";
+    case State::WORK_PAUZED:  return "pau";
     case State::REST:    return "rst";
-    case State::HALTED:  return "hlt";
+    case State::REST_PAUZED:  return "hlt";
+    case State::WORK_SETUP:  return "WRK";
+    case State::REST_SETUP:  return "RST";
     default:             return "???";
   }
 }
@@ -89,7 +96,14 @@ int currentRestTime = 2;
 int currentPrepareTime = 5;
 int currentSet = 0;
 
+const int MAX_WORK_TIME = 300;
+const int MAX_REST_TIME = 300;
+const int MIN_WORK_TIME = 5;
+const int MIN_REST_TIME = 5;
+
 boolean debug = true;
+boolean workChanged = false;
+boolean restChanged = false;
 
 //Button Reading and debouncing
 enum ButtonID {
@@ -114,7 +128,7 @@ const unsigned long buttonDebounceDelay = 50; // ms
 //Main Setup()//
 //------------//
 void setup() {
-  Serial.begin(9600);
+  Serial.begin(115200);
   Serial.println("Start code TabataTimer");
   
   //Setup Rest Encoder
@@ -180,7 +194,7 @@ void loop() {
   readButtonInputs();
 
   long now = millis();
-  actOnButtons(now);
+  // actOnButtons(now);
 
   if (debug) {
     Serial.print("2 - State ");
@@ -194,9 +208,9 @@ void loop() {
     Serial.println("ms)");
   }
 
-  if (currentState == State::PREPARE || currentState == State::WORK || currentState == State::REST) {
+  if (currentState == State::PREPARE || currentState == State::WORK || currentState == State::REST || currentState == State::WORK_SETUP || currentState == State::REST_SETUP) {
     //long elapsedTime = (now - stateEntryTime) / 1000;
-    remainingTime = ((long)(stopTime/1000)) - ((long)(now/1000));
+    remainingTime = ((long)(stopTime/1000)) - ((long)((now+999)/1000));  // We add 999 because after 1 microsecond we still want the same second, doesn't work correctly yet
 
     // now beep if remainingTime is less then 3s
 
@@ -212,8 +226,20 @@ void loop() {
   }
 }
 
+/*
 void actOnButtons(long now) {
   if (buttonPressDetected[PLAY_BUTTON]) {
+    playPressed(now);
+  }
+  //
+  if (buttonPressDetected[REST_ENCODER_BUTTON]) {
+    toggleDebug();
+  }
+  // WORK_ENCODER_BUTTON
+}
+*/
+
+void playPressed(long now) {
     switch(currentState) {
       case State::INITIAL:
         startPrepare(now);
@@ -228,25 +254,47 @@ void actOnButtons(long now) {
         pauze(now);
         break;
 
-      case State::PAUSED:
+      case State::WORK_PAUZED:
         resume(now);
         break;
 
-      case State::HALTED:
+      case State::REST_PAUZED:
         continueRest(now);
         break;
     }
+}
+
+void toggleSetup() {
+  switch(currentState) {
+    case State::PREPARE:
+    case State::REST:
+      startSetupRest(millis());
+      break;
+
+    case State::WORK:
+      startSetupWork(millis());
+      break;
+
+    case State::REST_SETUP:
+      resumeAfterRestSetup();
+      break;
+
+    case State::WORK_SETUP:
+      resumeAfterWorkSetup();
+      break;
+
+    // TODO Determine what to do in other cases, such as INITIAL where it is normal to change
   }
-  //
-  if (buttonPressDetected[REST_ENCODER_BUTTON]) {
+
+}
+
+void toggleDebug() {
     if (!debug) { 
       Serial.println("Turn on debug"); 
     } else {
       Serial.println("Turn on debug"); 
     }
     debug = !debug;
-  }
-  // WORK_ENCODER_BUTTON
 }
 
 void startPrepare(long now) {
@@ -278,7 +326,7 @@ void startRest(long now, long overrunTime) {
 
 void halt(long now) {
   Serial.println("Halt");
-  currentState = State::HALTED;
+  currentState = State::REST_PAUZED;
   previousStateEntryTime = stateEntryTime;
   stateEntryTime = now;
   stopTime = 0; // Unknown
@@ -296,7 +344,7 @@ void continueRest(long now) {
 
 void pauze(long now) {
   Serial.println("Pauze");
-  currentState = State::PAUSED;
+  currentState = State::WORK_PAUZED;
   previousStateEntryTime = stateEntryTime;
   stateEntryTime = now;
   stopTime = 0; // unknown
@@ -311,12 +359,73 @@ void resume(long now) {
   stopTime = stateEntryTime + remainingTime * 1000;
 }
 
+void startSetupRest(long now) {
+  Serial.println("Start setup rest");
+  currentState = State::REST_SETUP;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now;
+  // don't touch stopTime Just continue Rest/Prepare meanwhile
+}
+
+void startSetupWork(long now) {
+  Serial.println("Start setup work");
+  currentState = State::WORK_SETUP;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now;
+  // don't touch stopTime Just continue Work meanwhile
+}
+
 void displayStateAndRemainingTime() {
-  if (currentState == State::INITIAL) {
-    displayTextOnly("Ready!");
-  } else {
-    displayTextAndValue(toShortString(currentState), remainingTime);
+  switch(currentState) {
+    case State::INITIAL:
+      if (workChanged) {
+        displayTextAndValue("WRK", currentWorkTime);
+      } else if (restChanged) {
+        displayTextAndValue("RST", currentRestTime);
+      } else {
+        displayTextOnly("Ready!");
+      }
+      break;
+
+    case State::PREPARE:
+    case State::WORK:
+    case State::WORK_PAUZED:
+    case State::REST:
+    case State::REST_PAUZED:
+      displayTextAndValue(toShortString(currentState), remainingTime);
+      break;
+
+    case State::WORK_SETUP:
+    case State::REST_SETUP:
+      if (workChanged) {
+        displayTextAndValue("WRK", globalWorkTime);
+      } else if (restChanged) {
+        displayTextAndValue("RST", globalRestTime);
+      } else {
+        displayTextAndValue(toShortString(currentState), currentState == State::WORK_SETUP ? globalWorkTime : globalRestTime);
+      }
+      break;
   }
+}
+
+void resumeAfterWorkSetup() {
+  Serial.println("Resume after work setup");
+  currentState = State::WORK;
+  //long lostTime = stateEntryTime - now;
+  previousStateEntryTime = stateEntryTime;
+  // don't touch stateEntryTime, act as it continued
+  // stateEntryTime = previousStateEntryTime - (stateEntryTime - now);
+  // don't touch stopTime Just continue Work meanwhile
+}
+
+void resumeAfterRestSetup() {
+  Serial.println("Resume after rest setup");
+  currentState = State::REST;
+  //long lostTime = stateEntryTime - now;
+  previousStateEntryTime = stateEntryTime;
+  // don't touch stateEntryTime, act as it continued
+  // stateEntryTime = previousStateEntryTime - (stateEntryTime - now);
+  // don't touch stopTime Just continue Work meanwhile
 }
 
 //Read and handle buttonpresses (and debounce)
@@ -334,14 +443,16 @@ void readButtonInputs() {
 
         if (buttonState[i] == LOW) {
           buttonPressDetected[i] = true; //TODO long button press detection. only set flag on release or timeout?
-          //onButtonPressed(i);
-        } else {
+          if (i == PLAY_BUTTON) {
+            playPressed(millis());
+          } else if (i == WORK_ENCODER_BUTTON) {
+            toggleSetup();
+          } else if (i == REST_ENCODER_BUTTON) {
+            toggleDebug();
+          }
           buttonPressDetected[i] = false;
         }
       }
-    } else {
-      // TODO Added but doesn't work, to check with Aaron
-      buttonPressDetected[i] = false;
     }
 
     buttonLastReading [i] = buttonReading;
@@ -377,29 +488,6 @@ void displayTextAndValue(String textToDisplay, int valueToDisplay) {
 }
 
 //Encoder Intterupt Service Routines
-void encoderRestISR() {
-  static uint32_t lastInterruptTime = 0;
-  static byte lastA = 0;
-
-  //~0,5ms debounce
-  uint32_t now = micros();
-  if (now - lastInterruptTime < 500) return;
-  lastInterruptTime = now;
-
-  bool A = digitalRead(restEncoderAPin);
-  bool B = digitalRead(restEncoderBPin);
-
-  if (A!= lastA) {
-    if (A == B) {
-      // INCREASE Rotation RestEncoder detected
-    } else {
-      // DECREASE Rotation RestEncoder detected
-    }
-  }
-
-  lastA = A;
-
-}
 
 void encoderWorkISR() {
   static uint32_t lastInterruptTime = 0;
@@ -414,10 +502,97 @@ void encoderWorkISR() {
   bool B = digitalRead(workEncoderPinB);
 
   if (A!= lastA) {
+    workChanged = true;
+    restChanged = false;
     if (A == B) {
       // INCREASE Rotation WorkEncoder detected
+      switch(currentState) {
+        case State::INITIAL:
+        case State::WORK_SETUP:
+        case State::REST_SETUP:
+        case State::WORK:
+        case State::WORK_PAUZED:
+          currentWorkTime = min(currentWorkTime + 5, MAX_REST_TIME);
+          break;
+
+        case State::REST:
+        case State::REST_PAUZED:
+        case State::PREPARE:
+          remainingTime = min(remainingTime + 5, MAX_REST_TIME);
+          break;
+      }
     } else {
       // DECREASE Rotation WorkEncoder detected
+      switch(currentState) {
+        case State::INITIAL:
+        case State::WORK_SETUP:
+        case State::REST_SETUP:
+        case State::WORK:
+        case State::WORK_PAUZED:
+          currentWorkTime = max(currentWorkTime - 5, MIN_WORK_TIME);
+          break;
+
+        case State::REST:
+        case State::REST_PAUZED:
+        case State::PREPARE:
+          remainingTime = max(remainingTime - 5, MIN_WORK_TIME);
+          break;
+      }
+    }
+  }
+
+  lastA = A;
+}
+
+void encoderRestISR() {
+  static uint32_t lastInterruptTime = 0;
+  static byte lastA = 0;
+
+  //~0,5ms debounce
+  uint32_t now = micros();
+  if (now - lastInterruptTime < 500) return;
+  lastInterruptTime = now;
+
+  bool A = digitalRead(restEncoderAPin);
+  bool B = digitalRead(restEncoderBPin);
+
+  if (A!= lastA) {
+    workChanged = false;
+    restChanged = true;
+    if (A == B) {
+      // INCREASE Rotation RestEncoder detected
+      switch(currentState) {
+        case State::INITIAL:
+        case State::WORK_SETUP:
+        case State::REST:
+        case State::REST_SETUP:
+        case State::REST_PAUZED:
+        case State::PREPARE:
+          currentRestTime = min(currentRestTime + 5, MAX_REST_TIME);
+          break;
+
+        case State::WORK:
+        case State::WORK_PAUZED:
+          remainingTime = min(remainingTime + 5, MAX_REST_TIME);
+          break;
+      }
+    } else {
+      // DECREASE Rotation RestEncoder detected
+      switch(currentState) {
+        case State::INITIAL:
+        case State::WORK_SETUP:
+        case State::REST:
+        case State::REST_SETUP:
+        case State::REST_PAUZED:
+        case State::PREPARE:
+          currentRestTime = max(currentRestTime - 5, MIN_REST_TIME);
+          break;
+
+        case State::WORK:
+        case State::WORK_PAUZED:
+          remainingTime = max(remainingTime - 5, MIN_REST_TIME);
+          break;
+      }
     }
   }
 
