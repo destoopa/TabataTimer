@@ -192,7 +192,7 @@ void mainFSM() {
     case State::PREPARE:
       if (entered) { //Do once when entering state
         displayString("Ready!");
-      }
+      } 
       
       if (buttonPressDetected[PLAY_BUTTON]) {
         buttonPressDetected[PLAY_BUTTON] = false; //Reset flag

@@ -38,18 +38,30 @@ enum class State : uint8_t {
   INITIAL,
   PREPARE,
   WORK,
-  PAUSE,
-  REST
+  PAUSED,
+  REST,
+  HALTED
 };
 
 const char* toString(State s) { //Purely for debugging
   switch (s) {
-    case State::INITIAL: return "INITIAL";
     case State::PREPARE: return "PREPARE";
     case State::WORK:    return "WORK";
-    case State::PAUSE:   return "PAUSE";
+    case State::PAUSED:  return "PAUSED";
     case State::REST:    return "REST";
+    case State::HALTED:  return "HALTED";
     default:             return "UNKNOWN";
+  }
+}
+
+const char* toShortString(State s) { //For printing
+  switch (s) {
+    case State::PREPARE: return "prp";
+    case State::WORK:    return "wrk";
+    case State::PAUSED:  return "pau";
+    case State::REST:    return "rst";
+    case State::HALTED:  return "hlt";
+    default:             return "???";
   }
 }
 
@@ -59,20 +71,25 @@ const char* toString(State s) { //Purely for debugging
 //FSM
 State currentState;
 State previousState;
-State nextState;
 
 unsigned long stateEntryTime = 0;
+unsigned long previousStateEntryTime = 0;
+unsigned long stopTime = 0;
+long remainingTime = 0;
 
 //configurable parameters
 int sets = 10;
 
-int globalWorkTime = 5;
-int globalRestTime = 3;
+int globalWorkTime = 90; // 5;
+int globalRestTime = 10; //3;
+int globalPrepareTime = 5;
 
 int currentWorkTime = 5;
 int currentRestTime = 2;
+int currentPrepareTime = 5;
 int currentSet = 0;
 
+boolean debug = true;
 
 //Button Reading and debouncing
 enum ButtonID {
@@ -135,14 +152,171 @@ void setup() {
   //Setup FSM
   currentState = State::INITIAL;
   previousState = State::INITIAL;
-  nextState = State::INITIAL;
+  stateEntryTime = 0;
+  remainingTime = 0;
+  stopTime = 0;
+
+  displayTextOnly("Testen");
 }
 
 //-----------//
 //main loop()//
 //-----------//
 void loop() {
-  //Have fun :)
+  displayStateAndRemainingTime();
+
+  if (debug) {
+    Serial.print("1 - State ");
+    Serial.print(toString(currentState));
+    Serial.print(", remaining ");
+    Serial.print(remainingTime);
+    Serial.print("s (now: ");
+    Serial.print(millis());
+    Serial.print("ms, stopTime: ");
+    Serial.print(stopTime);
+    Serial.println("ms)");
+  }
+
+  readButtonInputs();
+
+  long now = millis();
+  actOnButtons(now);
+
+  if (debug) {
+    Serial.print("2 - State ");
+    Serial.print(toString(currentState));
+    Serial.print(", remaining ");
+    Serial.print(remainingTime);
+    Serial.print("s (now: ");
+    Serial.print(now);
+    Serial.print("ms, stopTime: ");
+    Serial.print(stopTime);
+    Serial.println("ms)");
+  }
+
+  if (currentState == State::PREPARE || currentState == State::WORK || currentState == State::REST) {
+    //long elapsedTime = (now - stateEntryTime) / 1000;
+    remainingTime = ((long)(stopTime/1000)) - ((long)(now/1000));
+
+    // now beep if remainingTime is less then 3s
+
+    if (remainingTime < 0) {
+      if (currentState == State::PREPARE) {
+        startWork(now, now - stopTime);
+      } else if (currentState == State::WORK) {
+        startRest(now, now - stopTime);
+      } else if (currentState == State::REST) {
+        startWork(now, now - stopTime);
+      }
+    }
+  }
+}
+
+void actOnButtons(long now) {
+  if (buttonPressDetected[PLAY_BUTTON]) {
+    switch(currentState) {
+      case State::INITIAL:
+        startPrepare(now);
+        break;
+      
+      case State::PREPARE:
+      case State::REST:
+        halt(now);
+        break;
+        
+      case State::WORK:
+        pauze(now);
+        break;
+
+      case State::PAUSED:
+        resume(now);
+        break;
+
+      case State::HALTED:
+        continueRest(now);
+        break;
+    }
+  }
+  //
+  if (buttonPressDetected[REST_ENCODER_BUTTON]) {
+    if (!debug) { 
+      Serial.println("Turn on debug"); 
+    } else {
+      Serial.println("Turn on debug"); 
+    }
+    debug = !debug;
+  }
+  // WORK_ENCODER_BUTTON
+}
+
+void startPrepare(long now) {
+  Serial.println("Start prepare");
+  currentState = State::PREPARE;
+  remainingTime = currentPrepareTime;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now;
+  stopTime = stateEntryTime + remainingTime * 1000;
+}
+
+void startWork(long now, long overrunTime) {
+  Serial.println("Start work");
+  currentState = State::WORK;
+  remainingTime = currentWorkTime;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now - overrunTime;
+  stopTime = stateEntryTime + remainingTime * 1000;
+}
+
+void startRest(long now, long overrunTime) {
+  Serial.println("Start rest");
+  currentState = State::REST;
+  remainingTime = currentRestTime;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now - overrunTime;
+  stopTime = stateEntryTime + remainingTime * 1000;
+}
+
+void halt(long now) {
+  Serial.println("Halt");
+  currentState = State::HALTED;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now;
+  stopTime = 0; // Unknown
+}
+
+void continueRest(long now) {
+  Serial.println("Continue rest");
+  currentState = State::REST;
+  //long lostTime = stateEntryTime - now;
+  stateEntryTime = previousStateEntryTime - (stateEntryTime - now);
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now;
+  stopTime = stateEntryTime + remainingTime * 1000;
+}
+
+void pauze(long now) {
+  Serial.println("Pauze");
+  currentState = State::PAUSED;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = now;
+  stopTime = 0; // unknown
+}
+
+void resume(long now) {
+  Serial.println("Resume");
+  currentState = State::WORK;
+  //long lostTime = stateEntryTime - now;
+  previousStateEntryTime = stateEntryTime;
+  stateEntryTime = previousStateEntryTime - (stateEntryTime - now);
+  stopTime = stateEntryTime + remainingTime * 1000;
+}
+
+void displayStateAndRemainingTime() {
+  if (currentState == State::INITIAL) {
+    displayTextOnly("Ready!");
+  } else {
+    displayTextAndValue(toShortString(currentState), remainingTime);
+  }
 }
 
 //Read and handle buttonpresses (and debounce)
@@ -161,8 +335,13 @@ void readButtonInputs() {
         if (buttonState[i] == LOW) {
           buttonPressDetected[i] = true; //TODO long button press detection. only set flag on release or timeout?
           //onButtonPressed(i);
+        } else {
+          buttonPressDetected[i] = false;
         }
       }
+    } else {
+      // TODO Added but doesn't work, to check with Aaron
+      buttonPressDetected[i] = false;
     }
 
     buttonLastReading [i] = buttonReading;
@@ -170,7 +349,7 @@ void readButtonInputs() {
 }
 
 //Display functions
-void displayString(String textToDisplay) {
+void displayTextOnly(String textToDisplay) {
   String leftText, rightText;
   if (textToDisplay.length() <= 3) {
     leftText = textToDisplay;
@@ -243,5 +422,4 @@ void encoderWorkISR() {
   }
 
   lastA = A;
-
 }
