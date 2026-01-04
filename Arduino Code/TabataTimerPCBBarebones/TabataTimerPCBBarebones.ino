@@ -33,6 +33,9 @@ char rightZoneBuffer[16];
 #define DISPLAY_SPEED 50
 #define DISPLAY_PAUSE 1000
 
+#define NOTE_B6  1976
+#define NOTE_C7  2093
+
 //FSM
 enum class State : uint8_t {
   INITIAL,
@@ -179,7 +182,7 @@ void setup() {
 void loop() {
   displayStateAndRemainingTime();
 
-  if (debug) {
+/*  if (debug) {
     Serial.print("1 - State ");
     Serial.print(toString(currentState));
     Serial.print(", remaining ");
@@ -190,13 +193,13 @@ void loop() {
     Serial.print(stopTime);
     Serial.println("ms)");
   }
-
+*/
   readButtonInputs();
 
   long now = millis();
   // actOnButtons(now);
 
-  if (debug) {
+/*  if (debug) {
     Serial.print("2 - State ");
     Serial.print(toString(currentState));
     Serial.print(", remaining ");
@@ -207,12 +210,13 @@ void loop() {
     Serial.print(stopTime);
     Serial.println("ms)");
   }
-
+*/
   if (currentState == State::PREPARE || currentState == State::WORK || currentState == State::REST || currentState == State::WORK_SETUP || currentState == State::REST_SETUP) {
     //long elapsedTime = (now - stateEntryTime) / 1000;
     remainingTime = ((long)(stopTime/1000)) - ((long)((now+999)/1000));  // We add 999 because after 1 microsecond we still want the same second, doesn't work correctly yet
 
     // now beep if remainingTime is less then 3s
+    checkBeep(stopTime - now);
 
     if (remainingTime < 0) {
       if (currentState == State::PREPARE) {
@@ -224,6 +228,44 @@ void loop() {
       }
     }
   }
+}
+
+void checkBeep(long timeInMillisLeft) {
+      // Check play tone:
+    if (timeInMillisLeft < 4000) {
+      switch(currentState) {
+        case State::PREPARE:
+        case State::REST:
+          if (timeInMillisLeft % 1000 < 100) {
+            if (timeInMillisLeft < 1000) {
+              tone(BuzzerPin, NOTE_B6, 50);
+            } else {
+              tone(BuzzerPin, NOTE_C7, 50);
+            }
+          } else {
+            noTone(BuzzerPin);
+          }
+          break;
+
+        case State::WORK:
+          if (timeInMillisLeft % 1000 < 100) {
+            if (timeInMillisLeft < 1000) {
+              tone(BuzzerPin, NOTE_C7, 50);
+            } else {
+              tone(BuzzerPin, NOTE_B6, 50);
+            }
+          } else {
+            noTone(BuzzerPin);
+          }
+          break;
+
+        default:
+            noTone(BuzzerPin);
+            break;
+      }
+    } else {
+      noTone(BuzzerPin);
+    }
 }
 
 /*
@@ -387,22 +429,33 @@ void displayStateAndRemainingTime() {
       }
       break;
 
-    case State::PREPARE:
     case State::WORK:
     case State::WORK_PAUZED:
+      if (!restChanged) {
+        displayTextAndValue(toShortString(currentState), remainingTime+1);
+      } else {
+        displayTextAndValue("RST", currentRestTime);
+        restChanged = false;        
+      }
+    case State::PREPARE:
     case State::REST:
     case State::REST_PAUZED:
-      displayTextAndValue(toShortString(currentState), remainingTime);
+      if (!workChanged) {
+        displayTextAndValue(toShortString(currentState), remainingTime+1);
+      } else {
+        displayTextAndValue("WRK", currentWorkTime);
+        workChanged = false;        
+      }
       break;
 
     case State::WORK_SETUP:
     case State::REST_SETUP:
       if (workChanged) {
-        displayTextAndValue("WRK", globalWorkTime);
+        displayTextAndValue("WRK", currentWorkTime);
       } else if (restChanged) {
-        displayTextAndValue("RST", globalRestTime);
+        displayTextAndValue("RST", currentRestTime);
       } else {
-        displayTextAndValue(toShortString(currentState), currentState == State::WORK_SETUP ? globalWorkTime : globalRestTime);
+        displayTextAndValue(toShortString(currentState), currentState == State::WORK_SETUP ? currentWorkTime : currentRestTime);
       }
       break;
   }
@@ -510,15 +563,15 @@ void encoderWorkISR() {
         case State::INITIAL:
         case State::WORK_SETUP:
         case State::REST_SETUP:
-        case State::WORK:
-        case State::WORK_PAUZED:
-          currentWorkTime = min(currentWorkTime + 5, MAX_REST_TIME);
-          break;
-
         case State::REST:
         case State::REST_PAUZED:
         case State::PREPARE:
-          remainingTime = min(remainingTime + 5, MAX_REST_TIME);
+          currentWorkTime = min(currentWorkTime + 5, MAX_REST_TIME);
+          break;
+
+        case State::WORK:
+        case State::WORK_PAUZED:
+          stopTime = stopTime + 5 * 1000;
           break;
       }
     } else {
@@ -527,15 +580,15 @@ void encoderWorkISR() {
         case State::INITIAL:
         case State::WORK_SETUP:
         case State::REST_SETUP:
-        case State::WORK:
-        case State::WORK_PAUZED:
-          currentWorkTime = max(currentWorkTime - 5, MIN_WORK_TIME);
-          break;
-
         case State::REST:
         case State::REST_PAUZED:
         case State::PREPARE:
-          remainingTime = max(remainingTime - 5, MIN_WORK_TIME);
+          currentWorkTime = max(currentWorkTime - 5, MIN_WORK_TIME);
+          break;
+
+        case State::WORK:
+        case State::WORK_PAUZED:
+          stopTime = stopTime - 5 * 1000;
           break;
       }
     }
@@ -564,16 +617,16 @@ void encoderRestISR() {
       switch(currentState) {
         case State::INITIAL:
         case State::WORK_SETUP:
-        case State::REST:
         case State::REST_SETUP:
-        case State::REST_PAUZED:
-        case State::PREPARE:
+        case State::WORK:
+        case State::WORK_PAUZED:
           currentRestTime = min(currentRestTime + 5, MAX_REST_TIME);
           break;
 
-        case State::WORK:
-        case State::WORK_PAUZED:
-          remainingTime = min(remainingTime + 5, MAX_REST_TIME);
+        case State::REST:
+        case State::REST_PAUZED:
+        case State::PREPARE:
+          stopTime = stopTime + 5 * 1000;
           break;
       }
     } else {
@@ -581,16 +634,16 @@ void encoderRestISR() {
       switch(currentState) {
         case State::INITIAL:
         case State::WORK_SETUP:
-        case State::REST:
         case State::REST_SETUP:
-        case State::REST_PAUZED:
-        case State::PREPARE:
+        case State::WORK:
+        case State::WORK_PAUZED:
           currentRestTime = max(currentRestTime - 5, MIN_REST_TIME);
           break;
 
-        case State::WORK:
-        case State::WORK_PAUZED:
-          remainingTime = max(remainingTime - 5, MIN_REST_TIME);
+        case State::REST:
+        case State::REST_PAUZED:
+        case State::PREPARE:
+          stopTime = stopTime - 5 * 1000;
           break;
       }
     }
